@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pianosheet"
+version = "0.1.0"
+description = "Draft sheet music (PDF) from a solo piano recording"
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+dependencies = [
+  "beat-this==1.1.0",
+  "certifi",
+  "imageio-ffmpeg>=0.6",
+  "moduleconf",
+  "numpy",
+  "reportlab>=4",
+  "soundfile",
+  "soxr",
+  "svglib>=1.5",
+  "torch>=2",
+  "transkun==2.0.1",
+  "verovio>=6",
+]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[project.scripts]
+pianosheet = "pianosheet.cli:main"
+
+[tool.setuptools]
+packages = ["pianosheet"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["e2e: runs the real models on synthesized audio"]
