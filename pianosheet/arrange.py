@@ -32,12 +32,12 @@ def arrange(
     for group, k in zip(groups, hands.split(groups)):
         left += group[:k]
         right += group[k:]
-    right_events, lost_right = score.place(right, bars, beat)
-    left_events, lost_left = score.place(left, bars, beat)
+    right_hand, lost_right = score.place(right, bars, beat)
+    left_hand, lost_left = score.place(left, bars, beat)
     fifths, minor = score.find_key(notes)
     gaps = np.diff([t for b in bars for t in b.beats])
     return score.Score(
-        score.measures(right_events, left_events, bars, beat),
+        score.measures(right_hand, left_hand, bars, beat),
         beat, count, fifths, minor, 60 / float(np.median(gaps)), lost_right + lost_left, bars,
     )
 

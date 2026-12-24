@@ -33,8 +33,40 @@ def written(pieces):
 def test_quarter_notes_fill_a_bar():
     result = simple(tune([72, 74, 76, 77] * 4))
     assert result.count == 4 and result.beat == score.QUARTER and len(result.measures) == 4
-    assert written(result.measures[0].right) == [(0, 24, (72,)), (24, 24, (74,)), (48, 24, (76,)), (72, 24, (77,))]
-    assert written(result.measures[0].left) == [(0, 96, ())]
+    assert written(result.measures[0].right[0]) == [(0, 24, (72,)), (24, 24, (74,)), (48, 24, (76,)), (72, 24, (77,))]
+    assert written(result.measures[0].left[0]) == [(0, 96, ())]
+
+
+def melody_over_eighths():
+    """A half note on top, held while the same hand plays eighths below it."""
+    notes = []
+    for i in range(8):
+        notes.append(Note(1 + i, 1 + i + 0.95, 84))
+        notes += [Note(1 + i + j * 0.25, 1 + i + j * 0.25 + 0.23, p) for j, p in enumerate((72, 76, 74, 76))]
+    return notes
+
+
+def test_held_note_gets_its_own_voice():
+    result = simple(melody_over_eighths())
+    held, moving = result.measures[1].right
+    assert written(held) == [(0, 48, (84,)), (48, 48, (84,))]
+    assert written(moving)[:4] == [(0, 12, (72,)), (12, 12, (76,)), (24, 12, (74,)), (36, 12, (76,))]
+    root = ET.fromstring(musicxml.to_xml(result, "x"))
+    stems = {n.find("voice").text: n.find("stem").text for n in root.iter("note") if n.find("stem") is not None}
+    assert stems == {"1": "up", "2": "down"}
+
+
+def test_smooth_overlap_is_not_a_second_voice():
+    result = simple(tune([72, 74, 76, 77, 79, 77, 76, 74] * 4, step=0.25, length=0.33))
+    assert all(len(m.right) == 1 for m in result.measures)
+
+
+def test_accidentals_count_for_both_voices():
+    first = [score.Piece(0, 96, (78,))]
+    second = [score.Piece(0, 48, (66,)), score.Piece(48, 48, (77,))]
+    whole = score.Score([score.Measure(4, [first, second], [[score.Piece(0, 96)]])], score.QUARTER, 4, 0, False, 120)
+    root = ET.fromstring(musicxml.to_xml(whole, "x"))
+    assert [n.text for n in root.iter("accidental")] == ["sharp", "sharp", "natural"]
 
 
 def test_three_beats_per_bar_is_found():
@@ -56,7 +88,7 @@ def test_upbeat_becomes_a_short_first_bar():
 
 def test_triplets():
     result = simple(tune([72, 74, 76] * 8 + [72], step=1 / 6), bars=4)
-    first = [p for p in result.measures[0].right if p.start < 24]
+    first = [p for p in result.measures[0].right[0] if p.start < 24]
     assert result.beat == score.DOTTED or all(p.triplet and p.length == 8 for p in first)
 
 
@@ -117,7 +149,7 @@ def test_random_music_always_makes_full_valid_bars():
         times = np.cumsum([1.0] + [rng.uniform(0.35, 0.65) for _ in range(24)])
         result = arrange(notes, pulse(times, times[:: rng.choice([2, 3, 4])]))
         for measure in result.measures:
-            for hand in (measure.left, measure.right):
+            for hand in measure.left + measure.right:
                 at = 0
                 for piece in hand:
                     assert piece.start == at and piece.length > 0
@@ -125,10 +157,10 @@ def test_random_music_always_makes_full_valid_bars():
                         musicxml.value(piece)  # raises KeyError if no such note value exists
                     at += piece.length
                 assert at == measure.beats * result.beat
-        ties = [(p.into_next, q.from_before) for m in result.measures for h in (m.left, m.right) for p, q in zip(h, h[1:])]
+        ties = [(p.into_next, q.from_before) for m in result.measures for h in m.left + m.right for p, q in zip(h, h[1:])]
         assert all(a == b for a, b in ties)
         assert result.dropped + sum(
-            len(p.pitches) for m in result.measures for h in (m.left, m.right) for p in h if not p.from_before
+            len(p.pitches) for m in result.measures for h in m.left + m.right for p in h if not p.from_before
         ) == len(notes)
 
 
@@ -219,7 +251,7 @@ def test_random_marks_always_make_full_bars():
         edges = [t for b in result.bars for t in b.beats]
         assert all(a < b for a, b in zip(edges, edges[1:]))
         for m in result.measures:
-            assert sum(p.length for p in m.right) == sum(p.length for p in m.left) == m.beats * result.beat
+            assert {sum(p.length for p in v) for v in m.right + m.left} == {m.beats * result.beat}
 
 
 @pytest.mark.parametrize("text, value", [

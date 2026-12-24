@@ -1,7 +1,7 @@
 """Turn timed notes into measures that can be written down."""
 from bisect import bisect_right
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
@@ -17,6 +17,8 @@ COMPOUND = {1: 0.0, 3: 0.4, 6: 1.2, 2: 2.5, 4: 3.0, 12: 3.5}
 MERGED = 6.0  # cost of writing two separate strikes as one
 LOOSENESS = 0.02  # seconds of timing error that is normal in playing
 HABIT = 1.0  # how strongly a piece's usual subdivisions are preferred
+OVERLAP = 0.12  # seconds a key stays down into the next note in ordinary smooth playing
+HELD = 1.0  # a note is held over moving ones if it outlasts the next note by this share of its length
 OPENING = 15.0  # seconds; a piece mostly starts in its home key
 
 
@@ -25,6 +27,14 @@ class Event:
     start: int  # ticks from the start of the piece
     end: int
     notes: tuple[Note, ...]
+
+
+@dataclass
+class Hand:
+    """What one hand plays: the moving notes, and those it holds down meanwhile."""
+
+    moving: list[Event]
+    held: list[Event] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -37,13 +47,16 @@ class Piece:
     from_before: bool = False  # tied to the previous piece
     into_next: bool = False
     triplet: bool = False
+    hidden: bool = False  # a gap in a second voice, where the other voice is enough to count by
 
 
 @dataclass
 class Measure:
+    """Each hand has one voice or two, the higher one first."""
+
     beats: int
-    right: list[Piece] = field(default_factory=list)
-    left: list[Piece] = field(default_factory=list)
+    right: list[list[Piece]] = field(default_factory=list)
+    left: list[list[Piece]] = field(default_factory=list)
 
 
 @dataclass
@@ -84,8 +97,8 @@ def awkwardness(starts: np.ndarray, bars: list[Bar]) -> float:
     return min(totals.values()) / len(bars)
 
 
-def place(notes: list[Note], bars: list[Bar], beat: int) -> tuple[list[Event], int]:
-    """Put one hand's notes on the grid. Returns the events and how many notes were dropped."""
+def place(notes: list[Note], bars: list[Bar], beat: int) -> tuple[Hand, int]:
+    """Put one hand's notes on the grid. Returns them and how many notes were dropped."""
     spans = _spans(bars)
     begins = [b for b, _ in spans]
     in_beat: dict[int, list[list[Note]]] = {}
@@ -117,13 +130,46 @@ def place(notes: list[Note], bars: list[Bar], beat: int) -> tuple[list[Event], i
                     at[tick] = [n for n in chord if n not in same and n not in rivals]
                 at[tick].append(note)
     last = len(spans) * beat
-    ticks = sorted(t for t in at if t < last)
-    events = []
-    for tick, following in zip(ticks, ticks[1:] + [last]):
-        group = tuple(sorted(at[tick], key=lambda n: n.pitch))
-        silent = _tick_at(max(n.end for n in group), spans, beat)
-        events.append(Event(tick, _end(tick, following, silent, beat, following == last), group))
-    return events, dropped + sum(len(at[t]) for t in at if t >= last)
+    lost = dropped + sum(len(at[t]) for t in at if t >= last)
+    return _voices({t: at[t] for t in sorted(at) if t < last}, spans, beat), lost
+
+
+def _voices(at: dict[int, list[Note]], spans: list[tuple[float, float]], beat: int) -> Hand:
+    """Separate notes held over others, and decide how long everything lasts."""
+    last = len(spans) * beat
+    ticks = list(at)
+    moving, held = [], []
+    for i, tick in enumerate(ticks):
+        following = ticks[i + 1] if i + 1 < len(ticks) else last
+        over = [n for n in at[tick] if _is_held(n, i, ticks, at, spans, beat)]
+        rest = [n for n in at[tick] if n not in over]
+        if over:
+            released = float(np.median([_tick_at(n.end, spans, beat) for n in over]))
+            edges = [t for t in ticks[i + 2 :] if t <= released + 2 * beat]
+            edges += range((following // beat + 1) * beat, int(released + 2 * beat), beat)
+            end = min(edges, key=lambda t: (abs(t - released), t)) if edges else last
+            if held and held[-1].end > tick:
+                held[-1].end = tick
+            held.append(Event(tick, min(end, last), tuple(over)))
+        if rest:
+            released = _tick_at(max(n.end for n in rest), spans, beat)
+            end = _end(tick, following, released, beat, following == last)
+            moving.append(Event(tick, end, tuple(sorted(rest, key=lambda n: n.pitch))))
+    return Hand(moving, held)
+
+
+def _is_held(note: Note, i: int, ticks: list[int], at: dict[int, list[Note]], spans: list[tuple[float, float]], beat: int) -> bool:
+    """Whether a key stays down while the same hand goes on above or below it."""
+    if i + 2 >= len(ticks):
+        return False
+    tick, following, then = ticks[i : i + 3]
+    released = _tick_at(note.end, spans, beat)
+    if released < max(tick + 0.9 * beat, following + HELD * min(then - following, beat)):
+        return False
+    if note.end - min(n.start for n in at[following]) < OVERLAP:
+        return False
+    during = [n.pitch for t in ticks[i + 1 :] if t < released - 1 for n in at[t]]
+    return all(p < note.pitch for p in during) or all(p > note.pitch for p in during)
 
 
 def _spans(bars: list[Bar]) -> list[tuple[float, float]]:
@@ -160,23 +206,34 @@ def _tick_at(time: float, spans: list[tuple[float, float]], beat: int) -> float:
     return (i + min(1.0, max(0.0, (time - begin) / (end - begin)))) * beat
 
 
-def _end(start: int, following: int, silent: float, beat: int, final: bool) -> int:
+def _end(start: int, following: int, released: float, beat: int, final: bool) -> int:
     """Hold a note until the next one, unless it clearly stops long before."""
     gap = following - start
-    if not final and (gap <= beat or silent - start >= 0.6 * gap):
+    if not final and (gap <= beat or released - start >= 0.6 * gap):
         return following
-    boundary = (int(max(silent, start + 1) - 1) // beat + 1) * beat
+    boundary = (int(max(released, start + 1) - 1) // beat + 1) * beat
     return min(following, max(boundary, start + 1))
 
 
-def measures(right: list[Event], left: list[Event], bars: list[Bar], beat: int) -> list[Measure]:
+def measures(right: Hand, left: Hand, bars: list[Bar], beat: int) -> list[Measure]:
     out = []
     start = 0
     for bar in bars:
         end = start + len(bar.beats) * beat
-        out.append(Measure(len(bar.beats), _write(right, start, end, beat), _write(left, start, end, beat)))
+        out.append(Measure(len(bar.beats), _staff(right, start, end, beat), _staff(left, start, end, beat)))
         start = end
     return out
+
+
+def _staff(hand: Hand, start: int, end: int, beat: int) -> list[list[Piece]]:
+    moving = _write(hand.moving, start, end, beat)
+    if not any(e.start < end and e.end > start for e in hand.held):
+        return [moving]
+    held = [replace(p, hidden=not p.pitches) for p in _write(hand.held, start, end, beat)]
+    pitches = [[p for piece in voice for p in piece.pitches] for voice in (held, moving)]
+    if pitches[1] and np.mean(pitches[0]) < np.mean(pitches[1]):
+        return [moving, held]
+    return [held, moving]
 
 
 def _write(events: list[Event], start: int, end: int, beat: int) -> list[Piece]:

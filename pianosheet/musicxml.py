@@ -53,24 +53,30 @@ def to_xml(score: Score, title: str) -> str:
         beats = shown
         if i == 0:
             ET.SubElement(node, "sound", tempo=f"{score.bpm * score.beat / QUARTER:.0f}")
-        _staff(node, measure.right, 1, score)
-        backup = ET.SubElement(node, "backup")
-        ET.SubElement(backup, "duration").text = str(measure.beats * score.beat)
-        _staff(node, measure.left, 2, score)
+        for staff, voices in ((1, measure.right), (2, measure.left)):
+            signs = _accidentals(voices, score)
+            for n, pieces in enumerate(voices):
+                if staff == 2 or n:
+                    _skip(node, "backup", measure.beats * score.beat)
+                _voice(node, pieces, staff, 4 * (staff - 1) + n + 1, len(voices) > 1, signs[n], score)
     ET.indent(root)
     return '<?xml version="1.0" encoding="UTF-8"?>\n' + ET.tostring(root, encoding="unicode") + "\n"
 
 
-def _clefs(staff: list[list[Piece]], usual: str) -> list[str]:
+def _skip(node: ET.Element, way: str, ticks: int) -> None:
+    ET.SubElement(ET.SubElement(node, way), "duration").text = str(ticks)
+
+
+def _clefs(staff: list[list[list[Piece]]], usual: str) -> list[str]:
     """One clef per measure: few ledger lines, few changes."""
     cost = {c: 0.0 if c == usual else CLEF_CHANGE for c in CLEFS}
     back = []
-    for pieces in staff:
+    for voices in staff:
         origin, new = {}, {}
         for clef, (_, _, middle) in CLEFS.items():
             origin[clef] = min(CLEFS, key=lambda c: cost[c] + CLEF_CHANGE * (c != clef))
             new[clef] = cost[origin[clef]] + CLEF_CHANGE * (origin[clef] != clef)
-            new[clef] += sum(max(0, abs(p - middle) - 11) for piece in pieces for p in piece.pitches)
+            new[clef] += sum(max(0, abs(p - middle) - 11) for pieces in voices for piece in pieces for p in piece.pitches)
         back.append(origin)
         cost = new
     clef = min(CLEFS, key=lambda c: (cost[c], c != usual))
@@ -81,19 +87,37 @@ def _clefs(staff: list[list[Piece]], usual: str) -> list[str]:
     return out[::-1]
 
 
-def _staff(node: ET.Element, pieces: list[Piece], staff: int, score: Score) -> None:
+def _accidentals(voices: list[list[Piece]], score: Score) -> list[dict[tuple[int, int], str]]:
+    """The signs to print in a measure, per voice, by piece start and pitch.
+
+    One sign counts for the whole staff until the bar line, whichever voice it stands in.
+    """
     signature = {step: 0 for step in "CDEFGAB"}
     for step in "FCGDAEB"[: max(0, score.fifths)]:
         signature[step] = 1
     for step in "BEADGCF"[: max(0, -score.fifths)]:
         signature[step] = -1
-    current: dict[tuple[str, int], int] = {}
+    changed: dict[tuple[str, int], int] = {}
+    out: list[dict[tuple[int, int], str]] = [{} for _ in voices]
+    for start, n, pitches in sorted((p.start, n, p.pitches) for n, v in enumerate(voices) for p in v if not p.from_before):
+        for pitch in pitches:
+            step, alter, octave = spell(pitch, score.fifths, score.minor)
+            if changed.get((step, octave), signature[step]) != alter:
+                out[n][start, pitch] = {-2: "flat-flat", -1: "flat", 0: "natural", 1: "sharp", 2: "double-sharp"}[alter]
+                changed[step, octave] = alter
+    return out
+
+
+def _voice(node: ET.Element, pieces: list[Piece], staff: int, voice: int, shared: bool, signs: dict[tuple[int, int], str], score: Score) -> None:
     beams = _beams(pieces, score.beat)
     for i, piece in enumerate(pieces):
+        if piece.hidden:
+            _skip(node, "forward", piece.length)
+            continue
         group = [p for p in pieces if p.triplet and p.start // score.beat == piece.start // score.beat]
         for n, pitch in enumerate(piece.pitches or (None,)):
             note = ET.SubElement(node, "note")
-            accidental = None
+            accidental = signs.get((piece.start, pitch))
             if pitch is None:
                 rest = ET.SubElement(note, "rest")
                 if len(pieces) == 1:
@@ -107,15 +131,12 @@ def _staff(node: ET.Element, pieces: list[Piece], staff: int, score: Score) -> N
                 if alter:
                     ET.SubElement(where, "alter").text = str(alter)
                 ET.SubElement(where, "octave").text = str(octave)
-                if not piece.from_before and current.get((step, octave), signature[step]) != alter:
-                    accidental = {-2: "flat-flat", -1: "flat", 0: "natural", 1: "sharp", 2: "double-sharp"}[alter]
-                    current[step, octave] = alter
             ET.SubElement(note, "duration").text = str(piece.length)
             if piece.from_before:
                 ET.SubElement(note, "tie", type="stop")
             if piece.into_next:
                 ET.SubElement(note, "tie", type="start")
-            ET.SubElement(note, "voice").text = "1" if staff == 1 else "5"
+            ET.SubElement(note, "voice").text = str(voice)
             if len(pieces) > 1 or pitch is not None:
                 kind, dotted = value(piece)
                 ET.SubElement(note, "type").text = kind
@@ -127,6 +148,8 @@ def _staff(node: ET.Element, pieces: list[Piece], staff: int, score: Score) -> N
                 change = ET.SubElement(note, "time-modification")
                 ET.SubElement(change, "actual-notes").text = "3"
                 ET.SubElement(change, "normal-notes").text = "2"
+            if shared and pitch is not None:
+                ET.SubElement(note, "stem").text = "up" if voice % 4 == 1 else "down"
             ET.SubElement(note, "staff").text = str(staff)
             if n == 0:
                 for level, state in enumerate(beams[i], 1):
