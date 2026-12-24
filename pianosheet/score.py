@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from .beats import Bar
-from .hands import chords
+from .hands import TOGETHER, chords
 from .notes import Note
 
 QUARTER = 24  # ticks; divisible by both 32nds and triplet 32nds
@@ -55,6 +55,7 @@ class Score:
     minor: bool
     bpm: float
     dropped: int = 0
+    bars: list[Bar] = field(default_factory=list)  # when each measure and beat is played
 
 
 def is_compound(notes: list[Note], bars: list[Bar]) -> bool:
@@ -65,9 +66,22 @@ def is_compound(notes: list[Note], bars: list[Bar]) -> bool:
         inside = (starts[(starts >= begin) & (starts < end)] - begin) / (end - begin)
         inside = inside[(inside > 0.12) & (inside < 0.88)]
         if len(inside):
-            error = {g: float(np.abs(inside * g - np.round(inside * g)).mean() / g) for g in (3, 4)}
-            votes.append(error[3] < error[4])
+            error = {g: float(np.abs(inside * g - np.round(inside * g)).mean()) for g in (6, 4)}
+            votes.append(error[6] < error[4])
     return bool(votes) and float(np.mean(votes)) > 0.6
+
+
+def awkwardness(starts: np.ndarray, bars: list[Bar]) -> float:
+    """How complicated these starts look, per bar, when written with these beats."""
+    begins = np.unique(starts)
+    begins = begins[np.diff(begins, prepend=-1.0) > TOGETHER]
+    totals = {QUARTER: 0.0, DOTTED: 0.0}
+    for begin, end in _spans(bars):
+        inside = begins[(begins >= begin - 0.02) & (begins < end - 0.02)]
+        places = np.clip((inside - begin) / (end - begin), 0, 1).tolist()
+        for beat, costs in ((QUARTER, SIMPLE), (DOTTED, COMPOUND)):
+            totals[beat] += _subdivision_cost(places, end - begin, costs)
+    return min(totals.values()) / len(bars)
 
 
 def place(notes: list[Note], bars: list[Bar], beat: int) -> tuple[list[Event], int]:
@@ -121,6 +135,15 @@ def _time(group: list[Note]) -> float:
 
 
 def _subdivision(places: list[float], seconds: float, costs: dict[int, float]) -> int:
+    return _fit(places, seconds, costs)[1]
+
+
+def _subdivision_cost(places: list[float], seconds: float, costs: dict[int, float]) -> float:
+    return _fit(places, seconds, costs)[0]
+
+
+def _fit(places: list[float], seconds: float, costs: dict[int, float]) -> tuple[float, int]:
+    """The best number of parts for a beat, after its cost."""
     loose = max(0.035, LOOSENESS / seconds)
 
     def cost(parts: int) -> float:
@@ -128,7 +151,7 @@ def _subdivision(places: list[float], seconds: float, costs: dict[int, float]) -
         error = sum(((x - s / parts) / loose) ** 2 for x, s in zip(places, slots)) / 2
         return costs[parts] + error + MERGED * (len(slots) - len(set(slots)))
 
-    return min(costs, key=cost)
+    return min((cost(parts), parts) for parts in costs)
 
 
 def _tick_at(time: float, spans: list[tuple[float, float]], beat: int) -> float:

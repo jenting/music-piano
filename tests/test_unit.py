@@ -3,8 +3,9 @@ import xml.etree.ElementTree as ET
 
 import numpy as np
 import pytest
+import soundfile
 
-from pianosheet import beats, cli, hands, musicxml, pdf, score
+from pianosheet import beats, cli, click, hands, musicxml, pdf, score, tap
 from pianosheet.arrange import arrange
 from pianosheet.notes import Note
 
@@ -166,3 +167,113 @@ def test_unreadable_file_is_reported(tmp_path, capsys):
     assert cli.main([str(bad)]) == 1
     assert "cannot decode" in capsys.readouterr().err
     assert not (tmp_path / "bad.pdf").exists()
+
+
+STEADY = np.arange(1, 13, 0.5)
+STARTS = np.arange(1, 13, 0.25)
+
+
+def test_marks_open_bars_despite_loose_timing():
+    bars = beats.bars_from_marks([1.08, 2.93, 5.1, 7.05, 8.96], STEADY, STARTS, 4)
+    assert [b.beats[0] for b in bars[:5]] == [1, 3, 5, 7, 9]
+    assert bars[0].beats == (1, 1.5, 2, 2.5)
+    assert bars[-1].end > STARTS.max()
+
+
+def test_missed_mark_is_filled_in():
+    bars = beats.bars_from_marks([1, 3, 7, 9], STEADY, STARTS, 4)
+    assert [b.beats[0] for b in bars[:5]] == [1, 3, 5, 7, 9]
+
+
+def test_notes_before_the_first_mark_become_an_upbeat():
+    bars = beats.bars_from_marks([2, 4, 6], STEADY, STARTS, 4)
+    assert [len(b.beats) for b in bars[:2]] == [2, 4]
+    assert bars[0].beats == (1, 1.5) and bars[0].end == 2
+
+
+def test_marks_work_without_any_heard_beat():
+    bars = beats.bars_from_marks([1, 3, 5], np.array([]), STARTS, 4)
+    assert bars[0].beats == (1, 1.5, 2, 2.5)
+
+
+@pytest.mark.parametrize("marks", [[1.0], [1.0, 1.02]])
+def test_one_bar_line_is_not_enough(marks):
+    with pytest.raises(ValueError, match="at least two bars"):
+        beats.bars_from_marks(marks, STEADY, STARTS, 4)
+
+
+def test_marks_overrule_what_was_heard():
+    times = 1 + 0.5 * np.arange(24)
+    notes = tune([72, 74, 76, 77] * 6)
+    result = arrange(notes, pulse(times, times[::4]), 4, [2.0, 4.0, 6.0])
+    assert [m.beats for m in result.measures[:3]] == [2, 4, 4]
+
+
+def test_random_marks_always_make_full_bars():
+    for seed in range(30):
+        rng = random.Random(seed)
+        notes = [Note(t, t + 0.3, rng.randint(30, 90)) for t in np.cumsum([1] + [rng.uniform(0.06, 0.7) for _ in range(40)])]
+        times = np.arange(1, 25, 0.5)
+        marks = np.cumsum([rng.uniform(0.5, 4)] + [rng.uniform(0.3, 4) for _ in range(5)]).tolist()
+        result = arrange(notes, pulse(times, times[::4]), rng.choice([None, 2, 3, 4]), marks)
+        edges = [t for b in result.bars for t in b.beats]
+        assert all(a < b for a, b in zip(edges, edges[1:]))
+        for m in result.measures:
+            assert sum(p.length for p in m.right) == sum(p.length for p in m.left) == m.beats * result.beat
+
+
+@pytest.mark.parametrize("text, value", [
+    ("3", (3, None)), ("4/4", (4, False)), ("6/8", (2, True)), ("12/8", (4, True)), ("3/8", (3, False)), ("2/2", (2, False)),
+])
+def test_meter(text, value):
+    assert cli.meter(text) == value
+
+
+@pytest.mark.parametrize("text", ["1/4", "9", "x", "4/5", "7/8"])
+def test_bad_meter(text):
+    with pytest.raises(cli.argparse.ArgumentTypeError):
+        cli.meter(text)
+
+
+def test_given_six_eight_is_written_as_six_eight():
+    times = 1 + 0.75 * np.arange(16)
+    result = arrange(tune([72, 74, 76] * 14, step=0.25), pulse(times, times[::2]), 2, None, True)
+    root = ET.fromstring(musicxml.to_xml(result, "x"))
+    assert (root.findtext(".//time/beats"), root.findtext(".//time/beat-type")) == ("6", "8")
+
+
+def keys_at(presses):
+    """A keyboard and a clock: each entry is (time, key)."""
+    clock, queue = [-0.5], list(presses)
+
+    def read():
+        clock[0] += 0.01
+        return queue.pop(0)[1] if queue and queue[0][0] <= clock[0] else ""
+
+    return read, lambda: clock[0]
+
+
+def test_taps_are_timed_and_can_be_undone():
+    read, now = keys_at([(1, " "), (2, " "), (2.1, " "), (3, " "), (3.5, "\x7f"), (4, " "), (5, "q"), (6, " ")])
+    assert tap.collect(read, now, 10) == pytest.approx([1, 2, 4], abs=0.02)
+
+
+def test_slightly_early_first_tap_counts():
+    read, now = keys_at([(-0.2, " "), (2, " ")])
+    assert tap.collect(read, now, 3) == pytest.approx([0, 2], abs=0.02)
+
+
+def test_clicks_fall_on_beats(tmp_path):
+    bars = [beats.Bar((0.5,), 1.0), beats.Bar((1.0, 1.5), 2.0)]
+    click.write(tmp_path / "c.wav", np.zeros((3 * 8000, 2)), 8000, bars)
+    sound, _ = soundfile.read(tmp_path / "c.wav")
+    level = [np.abs(sound[int(t * 8000) : int(t * 8000) + 400]).max() for t in (0.2, 0.5, 1.0, 1.5)]
+    assert level[0] == 0 and level[1] == pytest.approx(level[3], abs=0.02) and level[2] > 1.5 * level[1]
+
+
+@pytest.mark.parametrize("options", [
+    ["--tap", "--downbeat", "1,2"], ["--downbeat", "5"], ["--downbeat", "3,2"], ["--downbeat", "1,9", "--end", "5"],
+])
+def test_bad_marks(options):
+    with pytest.raises(SystemExit):
+        cli.main([__file__, *options])

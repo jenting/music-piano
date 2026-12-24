@@ -16,6 +16,7 @@ dependencies = [
   "moduleconf",
   "numpy",
   "reportlab>=4",
+  "sounddevice>=0.4.6",
   "soundfile",
   "soxr",
   "svglib>=1.5",

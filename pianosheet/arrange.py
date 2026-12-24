@@ -5,19 +5,26 @@ from . import beats as beat_module
 from . import hands, score
 from .notes import Note
 
+TRUST = 5.0  # how much the tracker's own count of beats matters next to how the notes line up
 BASS, FORCE = 1.0, 1.0  # how much a low note and a loud, full chord suggest a bar line
 
 
-def arrange(notes: list[Note], pulse: beat_module.Pulse, count: int | None = None) -> score.Score:
+def arrange(
+    notes: list[Note],
+    pulse: beat_module.Pulse,
+    count: int | None = None,
+    marks: list[float] | None = None,
+    compound: bool | None = None,
+) -> score.Score:
+    """Whatever is not given is worked out from the sound.
+
+    count: beats in a bar. marks: times at which bars open. compound: beats divide into threes.
+    """
     starts = np.array([n.start for n in notes])
-    heard = beat_module.repair(pulse.beats)
-    opening = np.array([pulse.opens_at(t) for t in heard])
-    beats = _cover(beat_module.snap(heard, starts), starts)
-    # Beats added around the heard ones say nothing about bars.
-    opening = np.interp(beats, beat_module.snap(heard, starts), opening, left=beat_module.FLOOR, right=beat_module.FLOOR)
-    bars = beat_module.make_bars(beats, _with_accents(opening, notes, beats), count)
+    bars = _marked_bars(pulse, starts, count, marks) if marks else _heard_bars(notes, pulse, starts, count)
     count = count or max((len(b.beats) for b in bars), key=[len(b.beats) for b in bars].count)
-    compound = score.is_compound(notes, bars)
+    if compound is None:
+        compound = score.is_compound(notes, bars)
     beat = score.DOTTED if compound else score.QUARTER
 
     groups = hands.chords(notes)
@@ -31,8 +38,32 @@ def arrange(notes: list[Note], pulse: beat_module.Pulse, count: int | None = Non
     gaps = np.diff([t for b in bars for t in b.beats])
     return score.Score(
         score.measures(right_events, left_events, bars, beat),
-        beat, count, fifths, minor, 60 / float(np.median(gaps)), lost_right + lost_left,
+        beat, count, fifths, minor, 60 / float(np.median(gaps)), lost_right + lost_left, bars,
     )
+
+
+def _marked_bars(pulse: beat_module.Pulse, starts: np.ndarray, count: int | None, marks: list[float]) -> list[beat_module.Bar]:
+    heard = pulse.beats
+    if len(heard) > 1:
+        heard = beat_module.snap(beat_module.repair(heard), starts)
+    if count:
+        return beat_module.bars_from_marks(marks, heard, starts, count)
+    # Bar lines are known, so take the number of beats that the notes line up with best.
+    options = []
+    for n in (4, 3, 2):
+        bars = beat_module.bars_from_marks(marks, heard, starts, n)
+        inside = np.median([np.sum((heard >= b.beats[0] - 0.05) & (heard < b.end - 0.05)) for b in bars])
+        options.append((score.awkwardness(starts, bars) + TRUST * abs(np.log2(max(inside, 1) / n)), bars))
+    return min(options, key=lambda option: option[0])[1]
+
+
+def _heard_bars(notes: list[Note], pulse: beat_module.Pulse, starts: np.ndarray, count: int | None) -> list[beat_module.Bar]:
+    heard = beat_module.repair(pulse.beats)
+    opening = np.array([pulse.opens_at(t) for t in heard])
+    beats = _cover(beat_module.snap(heard, starts), starts)
+    # Beats added around the heard ones say nothing about bars.
+    opening = np.interp(beats, beat_module.snap(heard, starts), opening, left=beat_module.FLOOR, right=beat_module.FLOOR)
+    return beat_module.make_bars(beats, _with_accents(opening, notes, beats), count)
 
 
 def _cover(beats: np.ndarray, starts: np.ndarray) -> np.ndarray:

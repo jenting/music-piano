@@ -30,10 +30,27 @@ one-minute recording takes about 20 seconds. Without a GPU, expect about the len
 | Option | What it does |
 |---|---|
 | `--start 0:30 --end 1:45` | only this part |
-| `--beats-per-bar 3` | set the meter if it was guessed wrong (6/8 has 2) |
+| `--tap` | tap along to set the bar lines, see below |
+| `--meter 3/4` | set the time signature if it was guessed wrong |
+| `--check` | also write the recording with clicks, to hear whether the bar lines are right |
 | `--title "My song"` | title on the page |
 | `--musicxml` | also write a file you can correct in MuseScore |
 | `-o score.pdf` | where to write |
+
+### Bar lines wrong? Tap along
+
+```console
+$ pianosheet my-recording.mp4 --tap --check
+```
+
+The recording plays. Press the space bar on the first beat of every bar (Backspace undoes, `q` stops
+early), then type the time signature. Your timing need not be perfect: taps are moved onto the notes,
+and a bar you miss is filled in. The command prints your taps so that you can reuse them.
+Tapping needs a macOS or Linux terminal.
+
+In a simulation with taps about 0.06 s off and 5% of them missing, notes at the right place in the
+bar rose from 65% to 80% over 19 recordings. The feature was adjusted on those same recordings, so
+expect somewhat less.
 
 ## How good is it?
 
@@ -46,7 +63,7 @@ Rachmaninoff) against the published scores. None of them was used to build or ad
 | Notes in the score that were found | 95% |
 | Notes given to the right hand/left hand correctly | 91% |
 | Key signature | 7 of 7 |
-| Notes at the right place in the bar | 65% (from 23% to 100%) |
+| Notes at the right place in the bar, without tapping | 65% (from 23% to 100%) |
 
 **So: trust the notes, check the rhythm.** Steady playing comes out well. With a lot of rubato, bar
 lines can be wrong for a whole piece. In 3 of the 7 pieces the number of beats per bar was not found.
@@ -83,7 +100,8 @@ $ pip install git+https://github.com/jenting/music-piano
 $ pianosheet 我的錄音.mp4
 ```
 
-- 拍號猜錯時，用 `--beats-per-bar 3` 指定每小節幾拍（6/8 請填 2）。
+- 小節線不對時，加上 `--tap --check`：邊聽邊在每小節第一拍按空白鍵，再輸入拍號。稍微按偏或漏按都沒關係。
+- 只有拍號猜錯時，用 `--meter 3/4` 指定。
 - 想自己修改，加上 `--musicxml`，再用 MuseScore 開啟。
 - **音高很可靠，節奏要檢查。** 在 7 段沒用來調整過的錄音上，寫出的音 98% 正確，但只有 65%
   落在小節內正確的位置。速度自由的演奏最容易出錯。
