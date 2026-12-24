@@ -56,6 +56,15 @@ def test_held_note_gets_its_own_voice():
     assert stems == {"1": "up", "2": "down"}
 
 
+def test_a_long_bass_is_not_cut_by_the_next_held_note():
+    notes = []
+    for i in range(8):  # as in Bach's first prelude: C stays down, then E as well
+        notes += [Note(1 + i + j * 0.125, 1 + i + 0.95, p) for j, p in enumerate((72, 76))]
+        notes += [Note(1 + i + j * 0.125, 1 + i + j * 0.125 + 0.1, p) for j, p in enumerate((79, 84, 88, 79, 84, 88), 2)]
+    voices = simple(notes).measures[1].right
+    assert written(voices[1])[0] == (0, 48, (72,))
+
+
 def test_smooth_overlap_is_not_a_second_voice():
     result = simple(tune([72, 74, 76, 77, 79, 77, 76, 74] * 4, step=0.25, length=0.33))
     assert all(len(m.right) == 1 for m in result.measures)

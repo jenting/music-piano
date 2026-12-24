@@ -141,7 +141,9 @@ def _voices(at: dict[int, list[Note]], spans: list[tuple[float, float]], beat: i
     moving, held = [], []
     for i, tick in enumerate(ticks):
         following = ticks[i + 1] if i + 1 < len(ticks) else last
-        over = [n for n in at[tick] if _is_held(n, i, ticks, at, spans, beat)]
+        # While one note is held for long, others go on in the moving voice.
+        free = not held or held[-1].end < tick + 0.9 * beat
+        over = [n for n in at[tick] if free and _is_held(n, i, ticks, at, spans, beat)]
         rest = [n for n in at[tick] if n not in over]
         if over:
             released = float(np.median([_tick_at(n.end, spans, beat) for n in over]))
