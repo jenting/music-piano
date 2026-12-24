@@ -18,6 +18,7 @@ Python 3.10 or newer. The download is about 1 GB, mostly PyTorch.
 
 ```console
 $ python3 -m venv .venv && source .venv/bin/activate
+$ pip install --upgrade pip   # older versions of pip cannot install one of the parts
 $ pip install git+https://github.com/jenting/music-piano
 ```
 
@@ -77,6 +78,7 @@ For guitar, see [music-guitar](https://github.com/jenting/music-guitar).
 
 ```console
 $ python3 -m venv .venv && source .venv/bin/activate
+$ pip install --upgrade pip   # older versions of pip cannot install one of the parts
 $ pip install git+https://github.com/jenting/music-piano
 $ pianosheet 我的錄音.mp4
 ```
